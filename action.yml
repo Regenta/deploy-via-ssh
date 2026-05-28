@@ -19,12 +19,7 @@ inputs:
     required: false
     default: ./.git ./.github ./node_modules ./tests ./.env.local
 
-  pre-deploy-commands:
-    description: 'Commands to run pre deployment'
-    required: false
-    default: ''
-
-  post-deploy-commands:
+  post-upload-commands:
     description: 'Commands to run after deployment'
     required: false
     default: ''
