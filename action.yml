@@ -58,7 +58,13 @@ runs:
       shell: bash
 
     - name: Deploy with scp
-      run: scp "$RUNNER_TEMP/build.tar.gz" ${{ inputs.ssh-user }}@${{ inputs.ssh-host }}:${{ inputs.deployment-path }}
+      env:
+        SSH_USER: ${{ inputs.ssh-user }}
+        SSH_HOST: ${{ inputs.ssh-host }}
+        DEPLOY_PATH: ${{ inputs.deployment-path }}
+      run: |
+        PARENT_PATH=$(dirname "$DEPLOY_PATH")
+        scp "$RUNNER_TEMP/build.tar.gz" "$SSH_USER@$SSH_HOST:$PARENT_PATH/build.tar.gz"
       shell: bash
 
     - name: Extract archive and run post-upload commands
@@ -68,10 +74,22 @@ runs:
         DEPLOY_PATH: ${{ inputs.deployment-path }}
         POST_CMD: ${{ inputs.post-upload-commands }}
       run: |
-        SAFE_PATH=$(printf '%q' "$DEPLOY_PATH")
+        SAFE_DEPLOY=$(printf '%q' "$DEPLOY_PATH")
+        SAFE_PARENT=$(printf '%q' "$(dirname "$DEPLOY_PATH")")
+        SAFE_TEMP=$(printf '%q' "${DEPLOY_PATH}_deploy_tmp")
+        SAFE_OLD=$(printf '%q' "${DEPLOY_PATH}_old")
+
+        REMOTE_CMD="set -e && \
+          mkdir -p $SAFE_TEMP && \
+          tar -xf $SAFE_PARENT/build.tar.gz -C $SAFE_TEMP && \
+          rm $SAFE_PARENT/build.tar.gz && \
+          { [ -e $SAFE_DEPLOY ] && mv $SAFE_DEPLOY $SAFE_OLD || true; } && \
+          mv $SAFE_TEMP $SAFE_DEPLOY && \
+          rm -rf $SAFE_OLD"
+
         if [ -n "$POST_CMD" ]; then
-          ssh "$SSH_USER@$SSH_HOST" "cd $SAFE_PATH && tar -xf build.tar.gz && rm build.tar.gz && $POST_CMD"
+          ssh "$SSH_USER@$SSH_HOST" "$REMOTE_CMD && cd $SAFE_DEPLOY && $POST_CMD"
         else
-          ssh "$SSH_USER@$SSH_HOST" "cd $SAFE_PATH && tar -xf build.tar.gz && rm build.tar.gz"
+          ssh "$SSH_USER@$SSH_HOST" "$REMOTE_CMD"
         fi
       shell: bash
