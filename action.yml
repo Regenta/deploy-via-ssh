@@ -39,31 +39,39 @@ runs:
         known_hosts: '--placeholder-host'
 
     - name: Adding known hosts
-      run: ssh-keyscan -H ${{ inputs.ssh-host }} >> ~/.ssh/known_hosts
-      shell: bash
-
-    - name: Remove redundant files
-      run: rm -fr ${{ inputs.ignored-files }}
+      env:
+        SSH_HOST: ${{ inputs.ssh-host }}
+      run: |
+        KNOWN=$(ssh-keyscan -H "$SSH_HOST") || { echo "ssh-keyscan failed for $SSH_HOST"; exit 1; }
+        echo "$KNOWN" >> ~/.ssh/known_hosts
       shell: bash
 
     - name: Create archive
-      run: tar -zcvf ../build.tar.gz .
+      env:
+        IGNORED_FILES: ${{ inputs.ignored-files }}
+      run: |
+        EXCLUDES=""
+        for f in $IGNORED_FILES; do
+          EXCLUDES="$EXCLUDES --exclude=$f"
+        done
+        tar -zcvf "$RUNNER_TEMP/build.tar.gz" $EXCLUDES .
       shell: bash
 
     - name: Deploy with scp
-      run: scp ../build.tar.gz ${{ inputs.ssh-user }}@${{ inputs.ssh-host }}:${{ inputs.deployment-path }}
+      run: scp "$RUNNER_TEMP/build.tar.gz" ${{ inputs.ssh-user }}@${{ inputs.ssh-host }}:${{ inputs.deployment-path }}
       shell: bash
 
-    - name: Pre-Deploy Commands
-      if: ${{ inputs.pre-deploy-commands != '' }}
-      run: ssh ${{ inputs.ssh-user }}@${{ inputs.ssh-host }} 'cd ${{ inputs.deployment-path }}; ${{ inputs.pre-deploy-commands }}'
-      shell: bash
-
-    - name: Extract archive on remote host
-      run: ssh ${{ inputs.ssh-user }}@${{ inputs.ssh-host }} 'cd ${{ inputs.deployment-path }}; tar -xf build.tar.gz; rm build.tar.gz'
-      shell: bash
-
-    - name: Post-Deploy Commands
-      if: ${{ inputs.post-deploy-commands != '' }}
-      run: ssh ${{ inputs.ssh-user }}@${{ inputs.ssh-host }} 'cd ${{ inputs.deployment-path }}; ${{ inputs.post-deploy-commands }}'
+    - name: Extract archive and run post-upload commands
+      env:
+        SSH_USER: ${{ inputs.ssh-user }}
+        SSH_HOST: ${{ inputs.ssh-host }}
+        DEPLOY_PATH: ${{ inputs.deployment-path }}
+        POST_CMD: ${{ inputs.post-upload-commands }}
+      run: |
+        SAFE_PATH=$(printf '%q' "$DEPLOY_PATH")
+        if [ -n "$POST_CMD" ]; then
+          ssh "$SSH_USER@$SSH_HOST" "cd $SAFE_PATH && tar -xf build.tar.gz && rm build.tar.gz && $POST_CMD"
+        else
+          ssh "$SSH_USER@$SSH_HOST" "cd $SAFE_PATH && tar -xf build.tar.gz && rm build.tar.gz"
+        fi
       shell: bash
