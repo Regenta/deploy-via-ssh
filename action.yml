@@ -58,6 +58,7 @@ runs:
         SSH_HOST: ${{ inputs.ssh-host }}
         DEPLOY_PATH: ${{ inputs.deployment-path }}
       run: |
+        DEPLOY_PATH="${DEPLOY_PATH%/}"
         PARENT_PATH=$(dirname "$DEPLOY_PATH")
         scp "$RUNNER_TEMP/build.tar.gz" "$SSH_USER@$SSH_HOST:$PARENT_PATH/build.tar.gz"
       shell: bash
@@ -69,6 +70,7 @@ runs:
         DEPLOY_PATH: ${{ inputs.deployment-path }}
         POST_CMD: ${{ inputs.post-upload-commands }}
       run: |
+        DEPLOY_PATH="${DEPLOY_PATH%/}"
         SAFE_DEPLOY=$(printf '%q' "$DEPLOY_PATH")
         SAFE_PARENT=$(printf '%q' "$(dirname "$DEPLOY_PATH")")
         SAFE_TEMP=$(printf '%q' "${DEPLOY_PATH}_deploy_tmp")
