@@ -11,6 +11,10 @@ inputs:
   ssh-user:
     description: 'SSH username'
     required: true
+  ssh-known-hosts:
+    description: 'known_hosts line(s) for the server (`ssh-keyscan <host>`). If empty, the host key is fetched unverified at deploy time'
+    required: false
+    default: ''
   deployment-path:
     description: 'Relative path from mount location where to upload files to'
     required: true
@@ -32,38 +36,42 @@ inputs:
 runs:
   using: 'composite'
   steps:
-    - name: Install SSH Key
-      uses: shimataro/ssh-key-action@v2
-      with:
-        key: ${{ inputs.ssh-private-key }}
-        known_hosts: '--placeholder-host'
-
-    - name: Adding known hosts
-      run: ssh-keyscan -H ${{ inputs.ssh-host }} >> ~/.ssh/known_hosts
+    - name: Deploy
       shell: bash
+      env:
+        KEY: ${{ inputs.ssh-private-key }}
+        KNOWN_HOSTS: ${{ inputs.ssh-known-hosts }}
+        SSH_HOST: ${{ inputs.ssh-host }}
+        SSH_USER: ${{ inputs.ssh-user }}
+        DEST: ${{ inputs.deployment-path }}
+        IGNORED: ${{ inputs.ignored-files }}
+        PRE: ${{ inputs.pre-deploy-commands }}
+        POST: ${{ inputs.post-deploy-commands }}
+      run: |
+        set -euo pipefail
 
-    - name: Remove redundant files
-      run: rm -fr ${{ inputs.ignored-files }}
-      shell: bash
+        # RUNNER_TEMP is wiped at the start and end of every job
+        key="$RUNNER_TEMP/deploy_key"
+        known_hosts="$RUNNER_TEMP/deploy_known_hosts"
+        (umask 077; printf '%s\n' "$KEY" > "$key")
+        if [ -n "$KNOWN_HOSTS" ]; then
+          printf '%s\n' "$KNOWN_HOSTS" > "$known_hosts"
+        else
+          echo "::warning::ssh-known-hosts not set, trusting host key from ssh-keyscan"
+          ssh-keyscan -H "$SSH_HOST" > "$known_hosts"
+        fi
 
-    - name: Create archive
-      run: tar -zcvf ../build.tar.gz .
-      shell: bash
+        excludes=()
+        for p in $IGNORED; do excludes+=(--exclude="$p"); done
 
-    - name: Deploy with scp
-      run: scp ../build.tar.gz ${{ inputs.ssh-user }}@${{ inputs.ssh-host }}:${{ inputs.deployment-path }}
-      shell: bash
-
-    - name: Pre-Deploy Commands
-      if: ${{ inputs.pre-deploy-commands != '' }}
-      run: ssh ${{ inputs.ssh-user }}@${{ inputs.ssh-host }} 'cd ${{ inputs.deployment-path }}; ${{ inputs.pre-deploy-commands }}'
-      shell: bash
-
-    - name: Extract archive on remote host
-      run: ssh ${{ inputs.ssh-user }}@${{ inputs.ssh-host }} 'cd ${{ inputs.deployment-path }}; tar -xf build.tar.gz; rm build.tar.gz'
-      shell: bash
-
-    - name: Post-Deploy Commands
-      if: ${{ inputs.post-deploy-commands != '' }}
-      run: ssh ${{ inputs.ssh-user }}@${{ inputs.ssh-host }} 'cd ${{ inputs.deployment-path }}; ${{ inputs.post-deploy-commands }}'
-      shell: bash
+        # One connection: cd, pre-deploy, unpack the streamed archive, post-deploy.
+        # set -e on the remote side aborts on the first failing command.
+        tar -cz "${excludes[@]}" . | ssh -i "$key" \
+          -o IdentitiesOnly=yes \
+          -o StrictHostKeyChecking=yes \
+          -o UserKnownHostsFile="$known_hosts" \
+          "$SSH_USER@$SSH_HOST" "set -e
+        cd $(printf %q "$DEST")
+        $PRE
+        tar -xz
+        $POST"
