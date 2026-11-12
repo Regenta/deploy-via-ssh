@@ -16,20 +16,28 @@ inputs:
     required: false
     default: ''
   deployment-path:
-    description: 'Relative path from mount location where to upload files to'
+    description: 'Path (relative to the SSH user home) holding releases/, shared/ and the current symlink'
     required: true
   ignored-files:
     description: 'Files or paths to ignore from upload'
     required: false
     default: ./.git ./.github ./node_modules ./tests ./.env.local
+  shared-paths:
+    description: 'Space-separated paths (relative to the release) kept in shared/ across releases, e.g. ".env.local var/log"'
+    required: false
+    default: ''
+  keep-releases:
+    description: 'Number of releases to keep on the server'
+    required: false
+    default: '5'
 
   pre-deploy-commands:
-    description: 'Commands to run pre deployment'
+    description: 'Commands to run inside the new release before it goes live'
     required: false
     default: ''
 
   post-deploy-commands:
-    description: 'Commands to run after deployment'
+    description: 'Commands to run in current/ after the switch'
     required: false
     default: ''
 
@@ -45,10 +53,13 @@ runs:
         SSH_USER: ${{ inputs.ssh-user }}
         DEST: ${{ inputs.deployment-path }}
         IGNORED: ${{ inputs.ignored-files }}
+        SHARED: ${{ inputs.shared-paths }}
+        KEEP: ${{ inputs.keep-releases }}
         PRE: ${{ inputs.pre-deploy-commands }}
         POST: ${{ inputs.post-deploy-commands }}
       run: |
         set -euo pipefail
+        [[ "$KEEP" =~ ^[1-9][0-9]*$ ]] || { echo "::error::keep-releases must be a positive integer"; exit 1; }
 
         # RUNNER_TEMP is wiped at the start and end of every job
         key="$RUNNER_TEMP/deploy_key"
@@ -64,14 +75,51 @@ runs:
         excludes=()
         for p in $IGNORED; do excludes+=(--exclude="$p"); done
 
-        # One connection: cd, pre-deploy, unpack the streamed archive, post-deploy.
-        # set -e on the remote side aborts on the first failing command.
+        # POSIX single-quoting, so values survive any remote login shell
+        q() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
+
+        # Runs on the server (POSIX sh, GNU coreutils). Any failure before the
+        # switch leaves current/ untouched; set -e also applies inside eval.
+        remote=$(cat <<'SH'
+        set -e
+        mkdir -p "$DEST"
+        cd "$DEST"
+        release="releases/$(date +%Y%m%d%H%M%S)"
+        mkdir -p releases shared
+        mkdir "$release"
+        tar -xz -C "$release"
+
+        for p in $SHARED; do
+          # first deploy: seed shared/ from the release if it ships the path
+          if [ ! -e "shared/$p" ] && [ -e "$release/$p" ]; then
+            mkdir -p "$(dirname "shared/$p")"
+            mv "$release/$p" "shared/$p"
+          fi
+          [ -e "shared/$p" ] || echo "warning: shared/$p does not exist yet" >&2
+          rm -rf "$release/$p"
+          mkdir -p "$(dirname "$release/$p")"
+          ln -s "$PWD/shared/$p" "$release/$p"
+        done
+
+        (cd "$release"; eval "$PRE")
+
+        # rename(2) over the old link is atomic; plain ln -sfn is not
+        ln -sfn "$release" current.tmp
+        mv -T current.tmp current
+
+        (cd current; eval "$POST")
+
+        ls -1d releases/*/ | head -n "-$KEEP" | xargs -r rm -rf
+        SH
+        )
+
         tar -cz "${excludes[@]}" . | ssh -i "$key" \
           -o IdentitiesOnly=yes \
           -o StrictHostKeyChecking=yes \
           -o UserKnownHostsFile="$known_hosts" \
-          "$SSH_USER@$SSH_HOST" "set -e
-        cd $(printf %q "$DEST")
-        $PRE
-        tar -xz
-        $POST"
+          "$SSH_USER@$SSH_HOST" "DEST=$(q "$DEST")
+        SHARED=$(q "$SHARED")
+        KEEP=$(q "$KEEP")
+        PRE=$(q "$PRE")
+        POST=$(q "$POST")
+        $remote"
