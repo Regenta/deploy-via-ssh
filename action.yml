@@ -98,7 +98,8 @@ runs:
           [ -e "shared/$p" ] || echo "warning: shared/$p does not exist yet" >&2
           rm -rf "$release/$p"
           mkdir -p "$(dirname "$release/$p")"
-          ln -s "$PWD/shared/$p" "$release/$p"
+          # relativ: im SSH-chroot (z. B. Netcup) ist $PWD ein anderer Pfad als für PHP-FPM
+          ln -sr "$PWD/shared/$p" "$release/$p"
         done
 
         (cd "$release"; eval "$PRE")
